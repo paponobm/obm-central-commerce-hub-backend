@@ -331,6 +331,7 @@ export class OrdersService {
             },
           },
         },
+        payments: { select: { amount: true, status: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -367,8 +368,15 @@ export class OrdersService {
         statusEnteredAt.get(o.id) ?? o.createdAt,
         o.webApprovedAt,
       );
+      // Order List / Scan To Update's Total column and the printed invoice
+      // both showed the full order total even once an advance payment had
+      // been collected against it — this is what's actually still owed.
+      const amountPaid = o.payments
+        .filter((p) => p.status !== 'REFUNDED')
+        .reduce((sum, p) => sum + toNumber(p.amount), 0);
       return {
         ...o,
+        amountPaid,
         invoicePrinted: flags?.has('order.invoice_printed') ?? false,
         webApproved: flags?.has('order.web_approved') ?? false,
         adminNotes: adminNotes.get(o.id) ?? [],
@@ -442,6 +450,7 @@ export class OrdersService {
             },
           },
         },
+        payments: { select: { amount: true, status: true } },
       },
     });
     if (!order) {
@@ -472,8 +481,12 @@ export class OrdersService {
       statusEnteredAt.get(order.id) ?? order.createdAt,
       order.webApprovedAt,
     );
+    const amountPaid = order.payments
+      .filter((p) => p.status !== 'REFUNDED')
+      .reduce((sum, p) => sum + toNumber(p.amount), 0);
     return {
       ...order,
+      amountPaid,
       invoicePrinted: orderFlags?.has('order.invoice_printed') ?? false,
       webApproved: orderFlags?.has('order.web_approved') ?? false,
       adminNotes: adminNotes.get(order.id) ?? [],
@@ -2833,7 +2846,10 @@ export class OrdersService {
   ) {
     const order = await this.prisma.order.findUnique({
       where: { id },
-      include: { items: { select: { productName: true, quantity: true } } },
+      include: {
+        items: { select: { productName: true, quantity: true } },
+        payments: { select: { amount: true, status: true } },
+      },
     });
     if (!order) {
       throw new NotFoundException(`Order ${id} not found`);
@@ -2855,12 +2871,15 @@ export class OrdersService {
       await this.integrationsService.getDecryptedCredentials(dto.integrationId);
     const adapter = this.providerRegistry.get(provider);
 
-    // Conservative default: anything not fully PAID is collected as COD in
-    // full. There's no existing "amount already paid" helper to subtract a
-    // PARTIAL payment from — undercharging COD is worse than over-asking,
-    // so this doesn't try to be clever about partial payments yet.
-    const codAmount =
-      order.paymentStatus === PaymentStatus.PAID ? 0 : toNumber(order.total);
+    // What's actually still owed — an advance already collected (see
+    // Payment) comes off the total before asking the courier to collect
+    // the rest as COD, same fix as the Order List/Order Details/invoice
+    // totals (those display it; this is the one place it affects real
+    // money collected on delivery).
+    const paidSoFar = order.payments
+      .filter((p) => p.status !== 'REFUNDED')
+      .reduce((sum, p) => sum + toNumber(p.amount), 0);
+    const codAmount = Math.max(0, toNumber(order.total) - paidSoFar);
 
     // Lets the courier (and the merchant, browsing their own Steadfast
     // panel) see what's actually in the parcel — shows up as "Contents &

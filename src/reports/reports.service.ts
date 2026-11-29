@@ -219,7 +219,10 @@ export class ReportsService {
       this.prisma.channel.findMany({ select: { id: true, name: true } }),
       this.prisma.order.groupBy({
         by: ['source'],
-        where: scopedOrderWhere,
+        // Same "not CANCELLED" rule as Total Orders/Order Counts above —
+        // a cancelled order never happened as far as this breakdown is
+        // concerned, so it shouldn't inflate a source's count or total.
+        where: { ...scopedOrderWhere, status: { not: 'CANCELLED' } },
         _count: true,
         _sum: { total: true },
       }),
@@ -377,7 +380,10 @@ export class ReportsService {
       await Promise.all([
         this.prisma.order.groupBy({
           by: ['source'],
-          where,
+          // A cancelled order never happened as far as this breakdown is
+          // concerned — same "not CANCELLED" rule the Dashboard's Total
+          // Orders/Order Counts cards already use.
+          where: { ...where, status: { not: 'CANCELLED' } },
           _count: true,
           _sum: { total: true },
         }),
@@ -400,6 +406,9 @@ export class ReportsService {
             ...where,
             createdById: { not: null },
             manualDiscount: { gt: 0 },
+            // A cancelled order's discount never actually went out —
+            // same "not CANCELLED" rule as bySource above.
+            status: { not: 'CANCELLED' },
           },
           _count: true,
           _sum: { manualDiscount: true },
