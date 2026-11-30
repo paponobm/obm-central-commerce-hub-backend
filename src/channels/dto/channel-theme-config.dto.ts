@@ -21,6 +21,7 @@ import { ReviewDto } from './review.dto';
 import { HealthTipDto } from './health-tip.dto';
 import { PolicySectionDto } from './policy-section.dto';
 import { SocialLinkDto } from './social-link.dto';
+import { BrandDto } from './brand.dto';
 import { SpendingRewardDto } from './spending-reward.dto';
 import { QuantityDiscountDto } from './quantity-discount.dto';
 import { CouponDto } from './coupon.dto';
@@ -161,6 +162,15 @@ export class ChannelThemeConfigDto {
   @ValidateNested({ each: true })
   @Type(() => SocialLinkDto)
   socialLinks?: SocialLinkDto[];
+
+  // The homepage's "আমাদের ব্র্যান্ড" row — logo cards that link out to each
+  // brand's own website. Omitted/empty means that section doesn't render.
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => BrandDto)
+  brands?: BrandDto[];
 
   // The storefront cart's minimum order gate, in taka — the cart drawer
   // nudges the customer toward it, and StorefrontService.createOrder

@@ -98,6 +98,12 @@ export class StorefrontService {
       discountPercent?: number;
       description?: string;
     };
+    type RawBrand = {
+      name?: string;
+      logoUrl?: string;
+      link?: string;
+      enabled?: boolean;
+    };
     const theme = channel.themeConfig as {
       heroCoupon?: RawCoupon;
       heroSlides?: {
@@ -115,6 +121,7 @@ export class StorefrontService {
       quantityDiscounts?: RawQuantityDiscount[];
       deliveryCharge?: number;
       coupons?: RawCouponEntry[];
+      brands?: RawBrand[];
     } | null;
 
     const toPublicCoupon = (c?: RawCoupon) =>
@@ -170,6 +177,18 @@ export class StorefrontService {
       .filter((s) => s.platform?.trim() && s.url?.trim())
       .map((s) => ({ platform: s.platform as string, url: s.url as string }));
 
+    // "আমাদের ব্র্যান্ড" homepage row — off/incomplete rows never reach the
+    // storefront at all, same honesty rule as trustBadges.
+    const brands = (theme?.brands ?? [])
+      .filter(
+        (b) => b.name?.trim() && b.logoUrl?.trim() && b.link?.trim() && (b.enabled ?? true),
+      )
+      .map((b) => ({
+        name: b.name as string,
+        logoUrl: b.logoUrl as string,
+        link: b.link as string,
+      }));
+
     // Lowest amount first — the cart drawer walks this in order to decide
     // which ones are already met (stacked success bars) vs. the next one
     // still in progress.
@@ -209,6 +228,7 @@ export class StorefrontService {
       comboBanners,
       customerCarePhone: theme?.customerCarePhone?.trim() || null,
       socialLinks,
+      brands,
       minimumOrderAmount: theme?.minimumOrderAmount || null,
       spendingRewards,
       quantityDiscounts,
@@ -384,6 +404,15 @@ export class StorefrontService {
               name: { contains: filters.search, mode: 'insensitive' },
             },
           },
+          // The search bar's own placeholder invites symptom-style queries
+          // (e.g. "দাদ", "ব্যথা") — those words are far more likely to show
+          // up in a product's own Slogan/Tagline than in its name, so a
+          // match there counts too.
+          {
+            product: {
+              slogan: { contains: filters.search, mode: 'insensitive' },
+            },
+          },
         ],
       });
     }
@@ -497,6 +526,11 @@ export class StorefrontService {
               {
                 product: {
                   name: { contains: filters.search, mode: 'insensitive' },
+                },
+              },
+              {
+                product: {
+                  slogan: { contains: filters.search, mode: 'insensitive' },
                 },
               },
             ],
@@ -963,6 +997,7 @@ export class StorefrontService {
         : null,
       inStock: available > 0,
       slogan: pc.product.slogan,
+      shortDescription: pc.product.shortDescription,
       specifications:
         (pc.product.specifications as
           { key: string; value: string }[] | null) ?? null,
