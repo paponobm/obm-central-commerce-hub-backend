@@ -122,6 +122,10 @@ export class StorefrontService {
       deliveryCharge?: number;
       coupons?: RawCouponEntry[];
       brands?: RawBrand[];
+      googleAnalyticsId?: string;
+      metaPixelId?: string;
+      googleTagManagerId?: string;
+      googleSiteVerification?: string;
     } | null;
 
     const toPublicCoupon = (c?: RawCoupon) =>
@@ -239,6 +243,10 @@ export class StorefrontService {
       // spendingRewards/quantityDiscounts — createOrder recomputes the same
       // thing server-side rather than trusting this display.
       coupons: [...this.getCouponMap(theme).values()],
+      googleAnalyticsId: theme?.googleAnalyticsId?.trim() || null,
+      metaPixelId: theme?.metaPixelId?.trim() || null,
+      googleTagManagerId: theme?.googleTagManagerId?.trim() || null,
+      googleSiteVerification: theme?.googleSiteVerification?.trim() || null,
     };
   }
 

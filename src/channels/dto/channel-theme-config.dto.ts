@@ -238,4 +238,39 @@ export class ChannelThemeConfigDto {
   @ValidateNested()
   @Type(() => VipCouponSettingsDto)
   vipCoupon?: VipCouponSettingsDto;
+
+  // Settings → Marketing & SEO — this channel's own GA4 Measurement ID
+  // (e.g. "G-XXXXXXXXXX"). The storefront only loads the gtag.js script when
+  // this is set; each channel can report to its own separate GA4 property.
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  googleAnalyticsId?: string;
+
+  // Settings → Marketing & SEO — this channel's own Meta (Facebook/
+  // Instagram) Pixel ID. The storefront only loads the pixel base code when
+  // this is set, and fires it with events (PageView automatically,
+  // AddToCart/Purchase from the cart/checkout flow).
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  metaPixelId?: string;
+
+  // Settings → Marketing & SEO — this channel's own Google Tag Manager
+  // Container ID (e.g. "GTM-XXXXXXX"). An alternative to setting GA4/Pixel
+  // IDs directly — tags can instead be managed entirely from the GTM
+  // dashboard once this container is loaded.
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  googleTagManagerId?: string;
+
+  // Settings → Marketing & SEO — the verification code Google Search
+  // Console gives when verifying ownership via the HTML-tag method. Only
+  // the code itself is stored; the storefront renders it as
+  // <meta name="google-site-verification" content="...">.
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  googleSiteVerification?: string;
 }
