@@ -756,6 +756,28 @@ export class ProductsService {
 
   // The master product is shared by every store, so deleting it is a
   // cross-store action — unrestricted users only.
+  //
+  // The Product row itself only ever soft-deletes: OrderItem.product has no
+  // onDelete action, so a real delete would fail outright for any product
+  // that was ever ordered (and must never happen for one that wasn't, since
+  // order history has to keep resolving the relation). Everything else that
+  // belongs exclusively to this product and isn't load-bearing for order
+  // history is actually removed here, not just hidden — every store's
+  // ProductChannel row (the slug, price, publish state that live there),
+  // its images, and its variants — so nothing orphaned is left behind on
+  // any store once a product is deleted. (Inventory has nothing a customer
+  // or another store could ever see once the product itself is gone, so it
+  // goes too.) Variants are safe to hard-delete the same way: OrderItem's
+  // own variantId is already SetNull on delete, keeping its variantLabel
+  // snapshot regardless.
+  //
+  // `sku` is the one field that can't just be left as-is: it's globally
+  // @unique at the DB level (unlike ProductChannel.slug, which has no DB
+  // constraint and is freed by assertChannelSlugAvailable's deletedAt
+  // filter instead) — so a deleted product would otherwise permanently
+  // block anyone from ever reusing that exact SKU on a new product. Mangled
+  // here with the product's own id (always unique, so this can never itself
+  // collide) the moment it's deleted, freeing the original SKU immediately.
   async remove(id: string, user: JwtPayload) {
     if (!user.permissions.includes(ALL_ACCESS_PERMISSION)) {
       throw new ForbiddenException(
@@ -773,9 +795,19 @@ export class ProductsService {
         select: { imageUrl: true },
       }),
     ]);
-    const deleted = await this.prisma.product.update({
-      where: { id },
-      data: { deletedAt: new Date(), isActive: false },
+    const deleted = await this.prisma.$transaction(async (tx) => {
+      await tx.productChannel.deleteMany({ where: { productId: id } });
+      await tx.productImage.deleteMany({ where: { productId: id } });
+      await tx.productVariant.deleteMany({ where: { productId: id } });
+      await tx.inventory.deleteMany({ where: { productId: id } });
+      return tx.product.update({
+        where: { id },
+        data: {
+          deletedAt: new Date(),
+          isActive: false,
+          sku: `${existing.sku}__deleted__${id}`,
+        },
+      });
     });
     this.fileStorage.deleteUploadedFile(existing.thumbnailUrl);
     images.forEach((image) => this.fileStorage.deleteUploadedFile(image.url));
