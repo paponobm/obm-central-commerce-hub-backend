@@ -7,6 +7,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -48,8 +49,8 @@ export class CategoriesController {
 
   @Delete(':id')
   @RequirePermissions('products.manage')
-  remove(@Param('id') id: string) {
-    return this.categoriesService.remove(id);
+  remove(@Param('id') id: string, @Query('reassignTo') reassignTo?: string) {
+    return this.categoriesService.remove(id, reassignTo);
   }
 
   // Which active storefronts this category is published to — exhaustive

@@ -32,6 +32,11 @@ export class CreateCategoryDto {
   @MaxLength(160)
   slogan?: string;
 
+  // Rich-text HTML from the admin's description editor.
+  @IsOptional()
+  @IsString()
+  description?: string;
+
   @IsOptional()
   @IsBoolean()
   isPublished?: boolean;

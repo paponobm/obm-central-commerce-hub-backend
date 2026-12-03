@@ -70,7 +70,13 @@ export class CategoriesService {
     return updated;
   }
 
-  async remove(id: string) {
+  // reassignTo: when this category still has products (as their primary
+  // category or an extra tag — published or not, both count), the admin
+  // must say where those products go instead; omitted, the delete is
+  // refused with the product count so the UI can prompt for one. Provided,
+  // every one of those products is moved there first, then the delete
+  // proceeds — a category is never deleted out from under live products.
+  async remove(id: string, reassignTo?: string) {
     const category = await this.findOne(id);
     const childCount = await this.prisma.category.count({
       where: { parentId: id, deletedAt: null },
@@ -85,6 +91,72 @@ export class CategoriesService {
         'Unpublish this category from every storefront before deleting it',
       );
     }
+
+    const productWhere: Prisma.ProductWhereInput = {
+      deletedAt: null,
+      OR: [{ categoryId: id }, { categories: { some: { categoryId: id } } }],
+    };
+    const productCount = await this.prisma.product.count({
+      where: productWhere,
+    });
+    if (productCount > 0) {
+      if (!reassignTo) {
+        throw new BadRequestException({
+          message: `${productCount} product(s) are still in this category — choose another category to move them to first`,
+          code: 'CATEGORY_HAS_PRODUCTS',
+          productCount,
+        });
+      }
+      if (reassignTo === id) {
+        throw new BadRequestException(
+          'Choose a different category to move these products to',
+        );
+      }
+      await this.findOne(reassignTo); // 404s if missing/deleted
+
+      await this.prisma.$transaction(async (tx) => {
+        // Primary category — a straight reassignment, no collision possible.
+        await tx.product.updateMany({
+          where: { categoryId: id },
+          data: { categoryId: reassignTo },
+        });
+
+        // Extra category tags — ProductCategory has a (productId, categoryId)
+        // unique constraint, so a product already tagged with `reassignTo`
+        // as well as this category can't just have its row's categoryId
+        // swapped (that would collide); that tag is redundant now and gets
+        // dropped instead, everything else moves over normally.
+        const [targetTags, tagsToMove] = await Promise.all([
+          tx.productCategory.findMany({
+            where: { categoryId: reassignTo },
+            select: { productId: true },
+          }),
+          tx.productCategory.findMany({
+            where: { categoryId: id },
+            select: { id: true, productId: true },
+          }),
+        ]);
+        const targetProductIds = new Set(targetTags.map((t) => t.productId));
+        const idsToDelete = tagsToMove
+          .filter((t) => targetProductIds.has(t.productId))
+          .map((t) => t.id);
+        const idsToUpdate = tagsToMove
+          .filter((t) => !targetProductIds.has(t.productId))
+          .map((t) => t.id);
+        if (idsToDelete.length > 0) {
+          await tx.productCategory.deleteMany({
+            where: { id: { in: idsToDelete } },
+          });
+        }
+        if (idsToUpdate.length > 0) {
+          await tx.productCategory.updateMany({
+            where: { id: { in: idsToUpdate } },
+            data: { categoryId: reassignTo },
+          });
+        }
+      });
+    }
+
     const deleted = await this.prisma.category.update({
       where: { id },
       data: { deletedAt: new Date() },

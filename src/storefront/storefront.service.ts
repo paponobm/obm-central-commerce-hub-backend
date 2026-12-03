@@ -8,6 +8,7 @@ import { Channel, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { toNumber } from '../common/decimal.util';
+import { buildProductSearchOr } from '../common/banglish-search.util';
 import { StorefrontCreateOrderDto } from './dto/storefront-create-order.dto';
 import { StorefrontCheckoutLeadDto } from './dto/storefront-checkout-lead.dto';
 
@@ -345,6 +346,7 @@ export class StorefrontService {
         parentId: true,
         imageUrl: true,
         slogan: true,
+        description: true,
       },
       orderBy: { name: 'asc' },
     });
@@ -404,25 +406,12 @@ export class StorefrontService {
     // `OR` key (which would silently drop one of them).
     const andConditions: Prisma.ProductChannelWhereInput[] = [];
     if (filters.search) {
-      andConditions.push({
-        OR: [
-          { name: { contains: filters.search, mode: 'insensitive' } },
-          {
-            product: {
-              name: { contains: filters.search, mode: 'insensitive' },
-            },
-          },
-          // The search bar's own placeholder invites symptom-style queries
-          // (e.g. "দাদ", "ব্যথা") — those words are far more likely to show
-          // up in a product's own Slogan/Tagline than in its name, so a
-          // match there counts too.
-          {
-            product: {
-              slogan: { contains: filters.search, mode: 'insensitive' },
-            },
-          },
-        ],
-      });
+      // The search bar's own placeholder invites symptom-style queries
+      // (e.g. "দাদ", "ব্যথা", or Banglish like "komor betha") — those words
+      // are far more likely to show up in a product's own Slogan/Tagline
+      // than in its name, so a match there counts too; see
+      // buildProductSearchOr for the Banglish-to-Bengali translation.
+      andConditions.push({ OR: await buildProductSearchOr(this.prisma, filters.search) });
     }
     if (filters.minPrice !== undefined || filters.maxPrice !== undefined) {
       // A simple product's real price is its own ProductChannel.price; a
@@ -512,6 +501,9 @@ export class StorefrontService {
     channelId: string,
     filters: { categoryId?: string; search?: string },
   ): Promise<{ min: number; max: number } | null> {
+    const searchOr = filters.search
+      ? await buildProductSearchOr(this.prisma, filters.search)
+      : null;
     const where: Prisma.ProductChannelWhereInput = {
       channelId,
       isPublished: true,
@@ -527,23 +519,7 @@ export class StorefrontService {
             }
           : {}),
       },
-      ...(filters.search
-        ? {
-            OR: [
-              { name: { contains: filters.search, mode: 'insensitive' } },
-              {
-                product: {
-                  name: { contains: filters.search, mode: 'insensitive' },
-                },
-              },
-              {
-                product: {
-                  slogan: { contains: filters.search, mode: 'insensitive' },
-                },
-              },
-            ],
-          }
-        : {}),
+      ...(searchOr ? { OR: searchOr } : {}),
     };
 
     const rows = await this.prisma.productChannel.findMany({
@@ -984,18 +960,29 @@ export class StorefrontService {
         pc.product.thumbnailUrl ?? pc.product.images[0]?.url ?? null,
       images: pc.product.images.map((i) => i.url),
       category: pc.product.category
-        ? { id: pc.product.category.id, name: pc.product.category.name }
+        ? {
+            id: pc.product.category.id,
+            name: pc.product.category.name,
+            slug: pc.product.category.slug,
+          }
         : null,
       // Every category this product is tagged under (primary + extras) —
       // used by category pages to decide what belongs there, and available
       // for display wherever a product needs to show all its categories.
       categories: [
         ...(pc.product.category
-          ? [{ id: pc.product.category.id, name: pc.product.category.name }]
+          ? [
+              {
+                id: pc.product.category.id,
+                name: pc.product.category.name,
+                slug: pc.product.category.slug,
+              },
+            ]
           : []),
         ...pc.product.categories.map((pcat) => ({
           id: pcat.category.id,
           name: pcat.category.name,
+          slug: pcat.category.slug,
         })),
       ].filter(
         (cat, idx, arr) => arr.findIndex((c) => c.id === cat.id) === idx,

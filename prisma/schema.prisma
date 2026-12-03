@@ -436,6 +436,11 @@ model Category {
   // Short storefront subtitle shown under the category name (e.g. in a
   // side-menu category list) — purely descriptive, no effect on catalog logic.
   slogan      String?
+  // Rich-text HTML (admin's description editor) — the long-form SEO/buying-
+  // guide copy shown at the bottom of this category's storefront page.
+  // Separate from `slogan` (a one-line subtitle) same as Product does with
+  // slogan vs description.
+  description String?
   parentId    String?
   isPublished Boolean   @default(true)
   deletedAt   DateTime?
