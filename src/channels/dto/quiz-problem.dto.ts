@@ -27,6 +27,17 @@ export class QuizSubDto {
   @ArrayMaxSize(50)
   @IsString({ each: true })
   productIds?: string[];
+
+  // One further nesting level ("sub-sub-category") — e.g. under "মাথাব্যথা
+  // বা মাইগ্রেন" a split like "টেনশন টাইপ" vs "মাইগ্রেন", each with its own
+  // product picks. A sub-category can have both its own productIds AND its
+  // own subs at once — the two aren't exclusive.
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(12)
+  @ValidateNested({ each: true })
+  @Type(() => QuizSubDto)
+  subs?: QuizSubDto[];
 }
 
 // One top-level "কী কী সমস্যা?" category (e.g. "ব্যথা", "চামড়ার সমস্যা") the

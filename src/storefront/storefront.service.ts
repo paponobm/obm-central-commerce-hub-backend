@@ -1227,6 +1227,7 @@ export class StorefrontService {
       label?: string;
       description?: string;
       productIds?: string[];
+      subs?: RawQuizSub[];
     };
     type RawQuizProblem = {
       label?: string;
@@ -1241,13 +1242,18 @@ export class StorefrontService {
       return { problems: [] };
     }
 
-    const allIds = [
-      ...new Set(
-        problems.flatMap((p) =>
-          (p.subs ?? []).flatMap((s) => s.productIds ?? []),
-        ),
-      ),
-    ];
+    // Collects productIds at every nesting depth (sub-category,
+    // sub-sub-category, …) in one pass, so the lookup below is still a
+    // single round trip no matter how deep the admin has nested things.
+    const idSet = new Set<string>();
+    const collectIds = (subs: RawQuizSub[] | undefined) => {
+      for (const s of subs ?? []) {
+        for (const id of s.productIds ?? []) idSet.add(id);
+        collectIds(s.subs);
+      }
+    };
+    for (const p of problems) collectIds(p.subs);
+    const allIds = [...idSet];
 
     const rows =
       allIds.length === 0
@@ -1264,20 +1270,24 @@ export class StorefrontService {
           });
     const byId = new Map(rows.map((r) => [r.productId, r]));
 
+    const resolveSubs = (subs: RawQuizSub[] | undefined): any[] =>
+      (subs ?? [])
+        .filter((s) => s.label?.trim())
+        .map((s) => ({
+          label: s.label as string,
+          description: s.description ?? '',
+          items: (s.productIds ?? [])
+            .map((id) => byId.get(id))
+            .filter((r): r is ProductChannelWithProduct => !!r)
+            .map((pc) => this.toPublicProduct(pc)),
+          subs: resolveSubs(s.subs),
+        }));
+
     return {
       problems: problems.map((p) => ({
         label: p.label as string,
         description: p.description ?? '',
-        subs: (p.subs ?? [])
-          .filter((s) => s.label?.trim())
-          .map((s) => ({
-            label: s.label as string,
-            description: s.description ?? '',
-            items: (s.productIds ?? [])
-              .map((id) => byId.get(id))
-              .filter((r): r is ProductChannelWithProduct => !!r)
-              .map((pc) => this.toPublicProduct(pc)),
-          })),
+        subs: resolveSubs(p.subs),
       })),
     };
   }
