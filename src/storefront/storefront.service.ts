@@ -1270,9 +1270,15 @@ export class StorefrontService {
           });
     const byId = new Map(rows.map((r) => [r.productId, r]));
 
+    // Drops an entry with nothing to show — no products of its own and no
+    // nested entry with products either — so e.g. an unused "কার জন্য?"
+    // audience (the admin never checked any product into it) never reaches
+    // the storefront as an empty, dead-end quiz option.
+    const hasAnyProducts = (s: RawQuizSub): boolean =>
+      (s.productIds ?? []).length > 0 || (s.subs ?? []).some(hasAnyProducts);
     const resolveSubs = (subs: RawQuizSub[] | undefined): any[] =>
       (subs ?? [])
-        .filter((s) => s.label?.trim())
+        .filter((s) => s.label?.trim() && hasAnyProducts(s))
         .map((s) => ({
           label: s.label as string,
           description: s.description ?? '',
