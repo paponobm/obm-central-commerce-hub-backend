@@ -1363,13 +1363,15 @@ export class StorefrontService {
   }
 
   // "স্বাস্থ্য টিপস" — admin-entered article teasers (Settings → Health
-  // Tips). Each tip's category, if any, is resolved against the shared,
+  // Tips). Each tip's categories, if any, are resolved against the shared,
   // global Category table at read time — same reasoning as getReviews: a
-  // category that's since been unpublished/deleted just drops the label
-  // instead of showing a stale one.
+  // category that's since been unpublished/deleted just drops out of the
+  // list instead of showing a stale one.
   async getHealthTips(channel: Channel) {
     type RawTip = {
       title?: string;
+      categoryIds?: string[];
+      // Old single-category records saved before multi-select.
       categoryId?: string;
       readMinutes?: number;
       description?: string;
@@ -1383,10 +1385,11 @@ export class StorefrontService {
     );
     if (tips.length === 0) return [];
 
+    const tipCategoryIds = (t: RawTip): string[] =>
+      t.categoryIds ?? (t.categoryId ? [t.categoryId] : []);
+
     const categoryIds = [
-      ...new Set(
-        tips.map((t) => t.categoryId).filter((id): id is string => !!id),
-      ),
+      ...new Set(tips.flatMap((t) => tipCategoryIds(t))),
     ];
     const categories = categoryIds.length
       ? await this.prisma.category.findMany({
@@ -1417,22 +1420,26 @@ export class StorefrontService {
       : [];
     const productById = new Map(productRows.map((r) => [r.productId, r]));
 
-    return tips.map((t) => ({
-      title: t.title!.trim(),
+    return tips.map((t) => {
       // Only surfaced when it actually resolved above — a tip pointing at a
-      // deleted/unpublished category falls back to null for both, same
-      // honesty rule as the name itself.
-      categoryId:
-        t.categoryId && categoryById.has(t.categoryId) ? t.categoryId : null,
-      category: t.categoryId ? (categoryById.get(t.categoryId) ?? null) : null,
-      readMinutes: t.readMinutes ?? null,
-      description: t.description?.trim() || '',
-      points: (t.points ?? []).map((p) => p.trim()).filter(Boolean),
-      items: (t.productIds ?? [])
-        .map((id) => productById.get(id))
-        .filter((r): r is ProductChannelWithProduct => !!r)
-        .map((pc) => this.toPublicProduct(pc)),
-    }));
+      // deleted/unpublished category just drops that one entry, same
+      // honesty rule as the single-category version had.
+      const resolvedCategoryIds = tipCategoryIds(t).filter((id) =>
+        categoryById.has(id),
+      );
+      return {
+        title: t.title!.trim(),
+        categoryIds: resolvedCategoryIds,
+        categories: resolvedCategoryIds.map((id) => categoryById.get(id)!),
+        readMinutes: t.readMinutes ?? null,
+        description: t.description?.trim() || '',
+        points: (t.points ?? []).map((p) => p.trim()).filter(Boolean),
+        items: (t.productIds ?? [])
+          .map((id) => productById.get(id))
+          .filter((r): r is ProductChannelWithProduct => !!r)
+          .map((pc) => this.toPublicProduct(pc)),
+      };
+    });
   }
 
   // The /policy page's ("ডেলিভারি ও রিটার্ন নীতি") sections — admin-edited

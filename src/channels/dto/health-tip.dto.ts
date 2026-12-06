@@ -15,9 +15,10 @@ import {
 // teaser card (title/category/read time) that now links to a real detail
 // page: an intro description plus a numbered list of points. Still not a
 // full blog (no rich text/images), same curated-content pattern as
-// reviews/comboBanners. `categoryId` is optional and resolved against the
-// shared, global Category table at read time (see StorefrontService), the
-// same category set products use. The detail page's "এই সমস্যায় কাজে লাগবে"
+// reviews/comboBanners. `categoryIds` is optional (0 or more) and resolved
+// against the shared, global Category table at read time (see
+// StorefrontService), the same category set products use. The detail page's
+// "এই সমস্যায় কাজে লাগবে"
 // row prefers `productIds` (specific, admin-picked products, resolved the
 // same way as Cart Suggestions/Quiz) when set, falling back to the tip's
 // own category otherwise — so a tip gets a real, relevant row even before
@@ -29,8 +30,10 @@ export class HealthTipDto {
   title: string;
 
   @IsOptional()
-  @IsString()
-  categoryId?: string;
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  categoryIds?: string[];
 
   @IsOptional()
   @IsInt()
