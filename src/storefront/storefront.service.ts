@@ -113,6 +113,7 @@ export class StorefrontService {
         description?: string;
         coupon?: RawCoupon;
       }[];
+      heroBannerEnabled?: boolean;
       trustBadges?: RawTrustBadge[];
       comboBanners?: RawComboBanner[];
       customerCarePhone?: string;
@@ -229,6 +230,9 @@ export class StorefrontService {
         description: s.description || undefined,
         coupon: toPublicCoupon(s.coupon),
       })),
+      // Missing means on, same as the admin's own default for channels
+      // configured before this toggle existed.
+      heroBannerEnabled: theme?.heroBannerEnabled ?? true,
       trustBadges,
       comboBanners,
       customerCarePhone: theme?.customerCarePhone?.trim() || null,

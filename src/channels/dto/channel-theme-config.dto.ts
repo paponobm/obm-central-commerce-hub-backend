@@ -1,6 +1,7 @@
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsNumber,
   IsOptional,
   IsString,
@@ -47,6 +48,15 @@ export class ChannelThemeConfigDto {
   @ValidateNested({ each: true })
   @Type(() => HeroSlideDto)
   heroSlides?: HeroSlideDto[];
+
+  // Whole-section on/off switch — off hides the hero banner (the storefront
+  // falls through to whatever's next, e.g. the trust badges) regardless of
+  // whether heroSlides/heroCoupon are set. Missing (saved before this
+  // toggle existed) means on, so already-configured channels keep showing
+  // their banner unchanged.
+  @IsOptional()
+  @IsBoolean()
+  heroBannerEnabled?: boolean;
 
   // The trust badges under the hero (e.g. "১০০% আসল পণ্য", delivery fee,
   // free-delivery threshold) — admin-controlled text + an icon picked from
