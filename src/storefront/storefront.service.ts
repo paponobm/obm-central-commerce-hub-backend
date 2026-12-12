@@ -1080,6 +1080,55 @@ export class StorefrontService {
     };
   }
 
+  // The homepage's repeatable, admin-named product rows (Settings → Product
+  // Sections) — same admin-curated-ids-resolved-at-read-time pattern as
+  // getFlashSale, but there can be any number of them. One query for every
+  // id across every section (not one per section), same reasoning as
+  // getQuiz below. `index` is each section's position in the admin's list —
+  // used as its "view all" route id, since the title itself (free Bengali
+  // text) isn't a safe/unique URL slug.
+  async getProductSections(channel: Channel) {
+    type RawProductSection = { title?: string; productIds?: string[] };
+    const theme = channel.themeConfig as {
+      productSections?: RawProductSection[];
+    } | null;
+    const sections = (theme?.productSections ?? [])
+      .map((s, index) => ({ ...s, index }))
+      .filter((s) => s.title?.trim() && (s.productIds ?? []).length > 0);
+    if (sections.length === 0) {
+      return { sections: [] };
+    }
+
+    const idSet = new Set<string>();
+    for (const s of sections) for (const id of s.productIds ?? []) idSet.add(id);
+    const allIds = [...idSet];
+
+    const rows = await this.prisma.productChannel.findMany({
+      where: {
+        channelId: channel.id,
+        isPublished: true,
+        productId: { in: allIds },
+        product: { isActive: true, deletedAt: null },
+      },
+      ...productChannelWithProduct,
+      relationLoadStrategy: 'join',
+    });
+    const byId = new Map(rows.map((r) => [r.productId, r]));
+
+    const result = sections
+      .map((s) => ({
+        index: s.index,
+        title: s.title as string,
+        items: (s.productIds ?? [])
+          .map((id) => byId.get(id))
+          .filter((r): r is ProductChannelWithProduct => !!r)
+          .map((pc) => this.toPublicProduct(pc)),
+      }))
+      .filter((s) => s.items.length > 0);
+
+    return { sections: result };
+  }
+
   // The order-confirmation page's "একই পার্সেলে যোগ করুন" upsell strip —
   // same admin-curated-ids-resolved-at-read-time pattern as getFlashSale,
   // but the countdown is a relative duration (starts when the confirmation

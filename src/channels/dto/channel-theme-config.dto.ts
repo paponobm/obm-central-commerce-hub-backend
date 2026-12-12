@@ -15,6 +15,7 @@ import { HeroSlideDto } from './hero-slide.dto';
 import { TrustBadgeDto } from './trust-badge.dto';
 import { ComboBannerDto } from './combo-banner.dto';
 import { FlashSaleDto } from './flash-sale.dto';
+import { ProductSectionDto } from './product-section.dto';
 import { CheckoutUpsellDto } from './checkout-upsell.dto';
 import { CartSuggestionsDto } from './cart-suggestions.dto';
 import { QuizProblemDto } from './quiz-problem.dto';
@@ -97,6 +98,18 @@ export class ChannelThemeConfigDto {
   @ValidateNested()
   @Type(() => FlashSaleDto)
   flashSale?: FlashSaleDto;
+
+  // Additional named, admin-curated homepage product rows (e.g. "আচার",
+  // "চকলেট", "কম্বো প্যাকেজ") — Settings → Product Sections. Each is its own
+  // title + up to 6 shown products, same visual pattern as flashSale but
+  // repeatable so the admin can add as many as they want. Omitted/empty
+  // means no extra sections render.
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => ProductSectionDto)
+  productSections?: ProductSectionDto[];
 
   // The order-confirmation page's "একই পার্সেলে যোগ করুন" upsell strip —
   // Settings → Checkout Management. Which products show, the relative

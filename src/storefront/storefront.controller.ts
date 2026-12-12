@@ -47,6 +47,11 @@ export class StorefrontController {
     return this.storefrontService.getFlashSale(channel);
   }
 
+  @Get('product-sections')
+  getProductSections(@CurrentChannel() channel: Channel) {
+    return this.storefrontService.getProductSections(channel);
+  }
+
   @Get('checkout-upsell')
   getCheckoutUpsell(@CurrentChannel() channel: Channel) {
     return this.storefrontService.getCheckoutUpsell(channel);
