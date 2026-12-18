@@ -130,6 +130,19 @@ export class UsersService {
     return users.map((u) => this.toListItem(u));
   }
 
+  // Minimal {id, name} list for pickers that aren't themselves staff
+  // management — e.g. New Order's Employee Sell dropdown. Deliberately
+  // every active user across every store (not channel-scoped — "all store
+  // user", per the feature request), since the picker is for who the
+  // Employee Sell is rung up for, not who the picker is restricted to.
+  async findPickable() {
+    return this.prisma.user.findMany({
+      where: { deletedAt: null, isActive: true },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    });
+  }
+
   async create(dto: CreateUserDto, actorRoleName: string) {
     const targetRole = await this.prisma.role.findUnique({
       where: { id: dto.roleId },

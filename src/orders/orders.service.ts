@@ -1830,6 +1830,41 @@ export class OrdersService {
       }
     }
 
+    if (dto.isCashSell && dto.isEmployeeSell) {
+      throw new BadRequestException(
+        'An order cannot be both Cash Sell and Employee Sell',
+      );
+    }
+
+    // Resolved up front (not inside the transaction) since it's only ever
+    // read, and its employeeCode is needed again after commit for the
+    // Teamtrack Product Buy post — see postEmployeeSellToTeamtrack.
+    let employeeSellUser: {
+      id: string;
+      name: string;
+      employeeCode: string | null;
+    } | null = null;
+    if (dto.isEmployeeSell) {
+      if (!dto.employeeUserId) {
+        throw new BadRequestException(
+          'employeeUserId is required for an Employee Sell order',
+        );
+      }
+      employeeSellUser = await this.prisma.user.findFirst({
+        where: {
+          id: dto.employeeUserId,
+          deletedAt: null,
+          isActive: true,
+        },
+        select: { id: true, name: true, employeeCode: true },
+      });
+      if (!employeeSellUser) {
+        throw new NotFoundException(
+          `User ${dto.employeeUserId} not found or inactive`,
+        );
+      }
+    }
+
     const productIds = [...new Set(dto.items.map((i) => i.productId))];
     const products = await this.prisma.product.findMany({
       where: { id: { in: productIds }, deletedAt: null },
@@ -1918,11 +1953,13 @@ export class OrdersService {
     // "advance == total" expressed as a boolean, kept for the storefront's
     // guest checkout which only ever sends `isPaid: false`. A Cash Sell
     // order ignores all of that — it's always collected in full, in cash,
-    // on the spot.
-    const advanceAmount = dto.isCashSell
+    // on the spot. An Employee Sell order is the same, except it's settled
+    // via payroll deduction instead of cash.
+    const isSpecialSale = dto.isCashSell || dto.isEmployeeSell;
+    const advanceAmount = isSpecialSale
       ? total
       : (dto.advanceAmount ?? (dto.isPaid ? total : 0));
-    const paymentStatus = dto.isCashSell
+    const paymentStatus = isSpecialSale
       ? 'PAID'
       : advanceAmount <= 0
         ? 'UNPAID'
@@ -1955,16 +1992,18 @@ export class OrdersService {
 
         // Web orders get a temporary WEB- number, Talkfuze orders a
         // temporary TLK- number; the OBM number is assigned when the order
-        // is approved (see approveWebOrder). A Cash Sell order gets its own
-        // permanent CS-### number instead — it never goes through that
-        // approval step.
-        const orderNumber = dto.isCashSell
-          ? await this.generateCashSellNumber(tx)
-          : dto.source === 'WEBSITE'
-            ? await this.generateWebOrderNumber(tx)
-            : dto.source === 'TALKFUZE'
-              ? await this.generateTalkfuzeOrderNumber(tx)
-              : await this.generateOrderNumber(tx);
+        // is approved (see approveWebOrder). A Cash Sell or Employee Sell
+        // order gets its own permanent CS-###/ES-### number instead — it
+        // never goes through that approval step.
+        const orderNumber = dto.isEmployeeSell
+          ? await this.generateEmployeeSellNumber(tx)
+          : dto.isCashSell
+            ? await this.generateCashSellNumber(tx)
+            : dto.source === 'WEBSITE'
+              ? await this.generateWebOrderNumber(tx)
+              : dto.source === 'TALKFUZE'
+                ? await this.generateTalkfuzeOrderNumber(tx)
+                : await this.generateOrderNumber(tx);
 
         const order = await tx.order.create({
           data: {
@@ -1973,14 +2012,18 @@ export class OrdersService {
             source: dto.source,
             talkfuzePlatform: dto.source === 'TALKFUZE' ? (dto.talkfuzePlatform ?? null) : null,
             isCashSell: dto.isCashSell ?? false,
+            isEmployeeSell: dto.isEmployeeSell ?? false,
+            employeeSellUserId: dto.isEmployeeSell
+              ? (employeeSellUser?.id ?? null)
+              : null,
             customerId: customer.id,
-            status: dto.isCashSell
+            status: isSpecialSale
               ? 'DELIVERED'
               : dto.isPreorder
                 ? 'PREORDER'
                 : 'PENDING',
             paymentStatus,
-            shipmentStatus: dto.isCashSell ? 'DELIVERED' : 'NOT_SHIPPED',
+            shipmentStatus: isSpecialSale ? 'DELIVERED' : 'NOT_SHIPPED',
             subtotal,
             discount: orderDiscount,
             // A real storefront checkout's own discount (or Talkfuze's own,
@@ -2063,16 +2106,20 @@ export class OrdersService {
         // Stock is deliberately untouched here — placing an order doesn't
         // move inventory at all. It's only counted as leaving the warehouse
         // when the order actually ships (see deductOnShip), since that's
-        // when physical stock really changes hands. A Cash Sell order has
-        // already "shipped" the moment it's rung up, so it runs that same
-        // deduction immediately below instead of waiting for a status change
-        // that will never come.
+        // when physical stock really changes hands. A Cash Sell or Employee
+        // Sell order has already "shipped" the moment it's rung up, so it
+        // runs that same deduction immediately below instead of waiting for
+        // a status change that will never come.
         let payment = null;
         if (advanceAmount > 0) {
           payment = await tx.payment.create({
             data: {
               orderId: order.id,
-              method: dto.isCashSell ? 'CASH' : (dto.paymentMethod ?? 'OTHER'),
+              method: dto.isEmployeeSell
+                ? 'PAYROLL'
+                : dto.isCashSell
+                  ? 'CASH'
+                  : (dto.paymentMethod ?? 'OTHER'),
               amount: advanceAmount,
               status: paymentStatus === 'PAID' ? 'PAID' : 'PARTIAL',
               transactionId: dto.transactionId,
@@ -2081,15 +2128,20 @@ export class OrdersService {
           });
         }
 
-        if (dto.isCashSell) {
+        if (isSpecialSale) {
           await this.deductOnShip(
             tx,
             { id: order.id, orderNumber, items: lineItems },
             actorUserId,
-            {
-              errorPrefix: 'Cannot complete Cash Sell',
-              note: 'Cash Sell',
-            },
+            dto.isEmployeeSell
+              ? {
+                  errorPrefix: 'Cannot complete Employee Sell',
+                  note: 'Employee Sell',
+                }
+              : {
+                  errorPrefix: 'Cannot complete Cash Sell',
+                  note: 'Cash Sell',
+                },
           );
         }
 
@@ -2097,8 +2149,12 @@ export class OrdersService {
           data: {
             orderId: order.id,
             fromStatus: null,
-            toStatus: dto.isCashSell ? 'DELIVERED' : 'PENDING',
-            note: dto.isCashSell ? 'Cash Sell order created' : 'Order created',
+            toStatus: isSpecialSale ? 'DELIVERED' : 'PENDING',
+            note: dto.isEmployeeSell
+              ? 'Employee Sell order created'
+              : dto.isCashSell
+                ? 'Cash Sell order created'
+                : 'Order created',
             changedById: actorUserId,
           },
         });
@@ -2122,6 +2178,12 @@ export class OrdersService {
         orderNumber: created.orderNumber,
         total: created.total,
         channelSlug: channel?.slug ?? null,
+      });
+    } else if (created.isEmployeeSell && employeeSellUser) {
+      await this.postEmployeeSellToTeamtrack({
+        orderNumber: created.orderNumber,
+        total: created.total,
+        employeeCode: employeeSellUser.employeeCode,
       });
     }
 
@@ -3205,6 +3267,15 @@ export class OrdersService {
     return `CS-${result[0].nextval.toString().padStart(3, '0')}`;
   }
 
+  private async generateEmployeeSellNumber(
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    const result = await tx.$queryRaw<{ nextval: bigint }[]>`
+      SELECT nextval('employee_sell_number_seq') as nextval
+    `;
+    return `ES-${result[0].nextval.toString().padStart(3, '0')}`;
+  }
+
   // Mirrors a Cash Sell order into Teamtrack's own Finance > Income table —
   // a completely separate app/database (see ~/teamtrack), reached directly
   // since there's no API/auth path between the two apps for this. Best
@@ -3246,6 +3317,73 @@ export class OrdersService {
     } catch (err) {
       this.logger.error(
         `Failed to post Cash Sell order ${order.orderNumber} to Teamtrack income: ${err instanceof Error ? err.message : err}`,
+      );
+    } finally {
+      await client.$disconnect().catch(() => undefined);
+    }
+  }
+
+  // Mirrors an Employee Sell order into Teamtrack's own Product Buy table
+  // (tied to payroll — see getProductBuyDetailsForMonth in Teamtrack's own
+  // src/lib/productBuys.ts) — same cross-app/direct-DB approach as
+  // postCashSellIncomeToTeamtrack, for the same reasons (no API/auth path
+  // between the two apps, `pg` unreliable in this environment, best-effort
+  // so a Teamtrack outage never fails or rolls back the order itself).
+  //
+  // The OBM User selected in the Employee Sell dropdown is matched to a
+  // Teamtrack employee by Employee ID (User.employeeCode <-> Teamtrack's
+  // own employees.employee_id, both unique) rather than email — Teamtrack
+  // assigns every employee a unique Employee ID specifically for this kind
+  // of cross-reference, and it's set on the same New/Edit User form the
+  // "Emp Code" field already exposes. If the picked user has no
+  // employeeCode set, or no Teamtrack employee has that employee_id, this
+  // just logs and does nothing; the OBM order itself is unaffected either
+  // way.
+  private async postEmployeeSellToTeamtrack(order: {
+    orderNumber: string;
+    total: Prisma.Decimal;
+    employeeCode: string | null;
+  }) {
+    const url = process.env.TEAMTRACK_DATABASE_URL;
+    if (!url) return;
+
+    if (!order.employeeCode) {
+      this.logger.error(
+        `Cannot post Employee Sell order ${order.orderNumber} to Teamtrack: picked user has no Employee ID (Emp Code) set`,
+      );
+      return;
+    }
+
+    const client = new PrismaClient({ datasources: { db: { url } } });
+    try {
+      const employees = await client.$queryRaw<{ id: string }[]>`
+        SELECT id FROM employees WHERE employee_id = ${order.employeeCode} LIMIT 1
+      `;
+      const employeeId = employees[0]?.id;
+      if (!employeeId) {
+        this.logger.error(
+          `Cannot post Employee Sell order ${order.orderNumber} to Teamtrack: no Teamtrack employee with Employee ID ${order.employeeCode}`,
+        );
+        return;
+      }
+
+      const amount = toNumber(order.total);
+      await client.$executeRaw`
+        INSERT INTO product_buys (employee_id, amount, product_price, discount_price, purchase_date, item, note, payment_status)
+        VALUES (
+          ${employeeId}::uuid,
+          ${amount},
+          ${amount},
+          0,
+          CURRENT_DATE,
+          ${`Employee Sell — Order ${order.orderNumber}`},
+          'OBM Commerce Hub',
+          'Unpaid'
+        )
+      `;
+    } catch (err) {
+      this.logger.error(
+        `Failed to post Employee Sell order ${order.orderNumber} to Teamtrack product buy: ${err instanceof Error ? err.message : err}`,
       );
     } finally {
       await client.$disconnect().catch(() => undefined);

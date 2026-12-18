@@ -134,6 +134,22 @@ export class CreateOrderDto {
   @IsBoolean()
   isCashSell?: boolean;
 
+  // true = an in-person sale rung up for a staff member (New Order's
+  // "Employee Sell" toggle) — same DELIVERED/ES-### treatment as Cash Sell,
+  // but paid via PaymentMethod.PAYROLL and mirrored into Teamtrack's
+  // Product Buy (tied to payroll) instead of Income. Requires
+  // employeeUserId. Mutually exclusive with isCashSell — see
+  // Order.isEmployeeSell in schema.prisma.
+  @IsOptional()
+  @IsBoolean()
+  isEmployeeSell?: boolean;
+
+  // The staff member (OBM User id) this Employee Sell is rung up for —
+  // required when isEmployeeSell is true, ignored otherwise.
+  @IsOptional()
+  @IsString()
+  employeeUserId?: string;
+
   @IsOptional()
   @IsString()
   preorderReason?: string;

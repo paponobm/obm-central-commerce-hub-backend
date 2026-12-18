@@ -83,6 +83,10 @@ enum PaymentMethod {
   // order (see Order.isCashSell), never offered on the normal payment
   // method pickers.
   CASH
+  // Settled by deducting from the buyer's salary — only ever set
+  // automatically for an Employee Sell order (see Order.isEmployeeSell),
+  // never offered on the normal payment method pickers.
+  PAYROLL
   OTHER
 }
 
@@ -167,6 +171,7 @@ model User {
 
   createdOrders       Order[]                 @relation("OrderCreatedBy")
   webHandledOrders    Order[]                 @relation("OrderWebHandledBy")
+  employeeSellOrders  Order[]                 @relation("OrderEmployeeSell")
   orderStatusChanges  OrderStatusHistory[]
   stockMovements      StockMovement[]
   auditLogs           AuditLog[]
@@ -796,6 +801,15 @@ model Order {
   // Finance > Income as its own "Cash Sell" category (see
   // OrdersService.postCashSellIncomeToTeamtrack).
   isCashSell       Boolean                 @default(false)
+  // An in-person sale rung up for a staff member (New Order's "Employee
+  // Sell" toggle) — gets an ES-### number, is created straight into
+  // DELIVERED (no normal pipeline) with PaymentMethod.PAYROLL, and is
+  // mirrored into Teamtrack's Finance > Product Buy (tied to payroll) for
+  // employeeSellUserId's matching Teamtrack employee (matched by email —
+  // see OrdersService.postEmployeeSellToTeamtrack). Mutually exclusive with
+  // isCashSell.
+  isEmployeeSell     Boolean                 @default(false)
+  employeeSellUserId String?
   customerId       String
   status           OrderStatus             @default(PENDING)
   paymentStatus    PaymentStatus           @default(UNPAID)
@@ -855,10 +869,11 @@ model Order {
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
-  channel      Channel? @relation(fields: [channelId], references: [id])
-  customer     Customer @relation(fields: [customerId], references: [id])
-  createdBy    User?    @relation("OrderCreatedBy", fields: [createdById], references: [id])
-  webHandledBy User?    @relation("OrderWebHandledBy", fields: [webHandledById], references: [id])
+  channel         Channel? @relation(fields: [channelId], references: [id])
+  customer        Customer @relation(fields: [customerId], references: [id])
+  createdBy       User?    @relation("OrderCreatedBy", fields: [createdById], references: [id])
+  webHandledBy    User?    @relation("OrderWebHandledBy", fields: [webHandledById], references: [id])
+  employeeSellUser User?   @relation("OrderEmployeeSell", fields: [employeeSellUserId], references: [id])
 
   items            OrderItem[]
   statusHistory    OrderStatusHistory[]

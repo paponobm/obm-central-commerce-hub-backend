@@ -57,6 +57,16 @@ export class UsersController {
     return this.usersService.permissionsCatalog();
   }
 
+  // Minimal {id, name} list for New Order's Employee Sell dropdown — gated
+  // on orders.create (same as creating the order itself), not users.manage,
+  // since whoever can ring up an order needs to see this list too.
+  @Get('pickable')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('orders.create')
+  pickable() {
+    return this.usersService.findPickable();
+  }
+
   @Post()
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('users.manage')
