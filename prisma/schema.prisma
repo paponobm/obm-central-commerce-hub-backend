@@ -25,6 +25,10 @@ enum OrderSource {
   TIKTOK
   EXCHANGE
   MESSENGER
+  // Orders Talkfuze's own API creates directly (see admin's Talkfuze page,
+  // same shape as Web Orders but with no checkout-lead/Incomplete step —
+  // Talkfuze always hands over a complete order, landing in Processing).
+  TALKFUZE
 }
 
 enum OrderStatus {
@@ -75,6 +79,10 @@ enum PaymentMethod {
   NAGAD
   BANK_TRANSFER
   CARD
+  // In-person cash payment — only ever set automatically for a Cash Sell
+  // order (see Order.isCashSell), never offered on the normal payment
+  // method pickers.
+  CASH
   OTHER
 }
 
@@ -777,6 +785,17 @@ model Order {
   orderNumber      String                  @unique // human-readable, e.g. OBM-10001
   channelId        String? // null allowed for e.g. a pure phone/manual order with no storefront
   source           OrderSource
+  // Only meaningful when source is TALKFUZE — which platform Talkfuze's own
+  // API says the order actually came in on (e.g. FACEBOOK, INSTAGRAM,
+  // OTHER), shown in the admin as "Talkfuze (Facebook)". Null until that
+  // API integration is built and starts sending it.
+  talkfuzePlatform OrderSource?
+  // An in-person, paid-in-cash sale rung up directly from New Order (the
+  // "Cash Sell" toggle) — gets a CS-### number, is created straight into
+  // DELIVERED/PAID (no normal pipeline), and is mirrored into Teamtrack's
+  // Finance > Income as its own "Cash Sell" category (see
+  // OrdersService.postCashSellIncomeToTeamtrack).
+  isCashSell       Boolean                 @default(false)
   customerId       String
   status           OrderStatus             @default(PENDING)
   paymentStatus    PaymentStatus           @default(UNPAID)

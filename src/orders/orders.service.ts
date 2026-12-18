@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -12,6 +13,7 @@ import {
   OrderStatus,
   PaymentStatus,
   Prisma,
+  PrismaClient,
   ScanMode,
   ShipmentStatus,
 } from '@prisma/client';
@@ -169,8 +171,28 @@ function describeLeadLog(action: string, after: unknown): string {
   }
 }
 
+// Sources that behave like a website order: nobody "creates" one (it lands
+// in the admin already PENDING, from an API/checkout rather than a staff
+// member), so it stays open to every Agent and sits in its own Web-Orders-
+// style unapproved-until-approved stage rather than straight on the Order
+// List. Talkfuze is the same shape as the website, just without the
+// checkout-lead/Incomplete step (see OrderSource's own schema comment).
+const WEB_ORDER_LIKE_SOURCES: OrderSource[] = ['WEBSITE', 'TALKFUZE'];
+
+// Which Teamtrack "Business / Page" a Cash Sell order's income row is
+// tagged with, by this app's own Channel.slug — matches the two entries
+// added to Teamtrack's Income Hub business picker. A channel with no entry
+// here (including no channel at all) is posted with no business tag; the
+// user tags it manually in Teamtrack afterward.
+const CASH_SELL_TEAMTRACK_BUSINESS: Record<string, string> = {
+  'relief-care-bd': 'Relief Care BD',
+  'online-burmese-market': 'Online Burmese Market',
+};
+
 @Injectable()
 export class OrdersService {
+  private readonly logger = new Logger(OrdersService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly customersService: CustomersService,
@@ -222,7 +244,12 @@ export class OrdersService {
           ? filters.includeWebUnapproved
             ? {
                 AND: [
-                  { OR: [{ createdById: user.sub }, { source: 'WEBSITE' }] },
+                  {
+                    OR: [
+                      { createdById: user.sub },
+                      { source: { in: WEB_ORDER_LIKE_SOURCES } },
+                    ],
+                  },
                 ],
               }
             : {
@@ -236,12 +263,13 @@ export class OrdersService {
                 ],
               }
           : {}),
-        // A website order stays in Web Orders until it is approved.
+        // A website/Talkfuze order stays in its own Web-Orders-style tab
+        // until it is approved.
         ...(filters.includeWebUnapproved
           ? {}
           : {
               NOT: {
-                source: 'WEBSITE',
+                source: { in: WEB_ORDER_LIKE_SOURCES },
                 status: 'PENDING',
                 webApprovedAt: null,
               },
@@ -416,10 +444,10 @@ export class OrdersService {
         orderNumber: orderNumber.trim(),
         // Same Agent-only-sees-their-own-orders rule as findAll/findOne —
         // a scanned order number is still direct access, not a list.
-        // Website orders stay open to every agent, same exception as
-        // everywhere else (nobody "creates" one).
+        // Website/Talkfuze orders stay open to every agent, same exception
+        // as everywhere else (nobody "creates" one).
         ...(user.roleName === ROLE_AGENT
-          ? { OR: [{ createdById: user.sub }, { source: 'WEBSITE' }] }
+          ? { OR: [{ createdById: user.sub }, { source: { in: WEB_ORDER_LIKE_SOURCES } }] }
           : {}),
       },
       relationLoadStrategy: 'join',
@@ -984,15 +1012,15 @@ export class OrdersService {
 
     const entries = [
       ...collapsedStatusChanges.map((h) => {
-        // A website order is created already PENDING, before it's even been
-        // approved from Web Orders — the same "Processing" stage shown
-        // elsewhere for an unapproved web order (e.g. its Source column),
-        // not the literal PENDING column it'll only truly reach once
-        // approved. Only this very first, order-creation row gets relabelled
-        // — any later, real PENDING transition (e.g. a reactivation) still
-        // reads as PENDING.
+        // A website/Talkfuze order is created already PENDING, before it's
+        // even been approved from its own Web-Orders-style list — the same
+        // "Processing" stage shown elsewhere for an unapproved order (e.g.
+        // its Source column), not the literal PENDING column it'll only
+        // truly reach once approved. Only this very first, order-creation
+        // row gets relabelled — any later, real PENDING transition (e.g. a
+        // reactivation) still reads as PENDING.
         const isWebsiteCreationRow =
-          order.source === 'WEBSITE' &&
+          WEB_ORDER_LIKE_SOURCES.includes(order.source) &&
           h.note === 'Order created' &&
           h.toStatus === 'PENDING';
         return {
@@ -1753,15 +1781,16 @@ export class OrdersService {
   // Same spirit as assertChannelAccess, one dimension narrower — an Agent
   // reaching an order directly (by id or scanned order number) must still
   // be its own creator, not just assigned to the right store. A website
-  // order is the one exception, same as findAll's own list-level rule —
-  // nobody "creates" it, and Web Orders stays open to every agent, not
-  // just whoever happens to approve it.
+  // (or Talkfuze) order is the one exception, same as findAll's own
+  // list-level rule — nobody "creates" it, and its own Web-Orders-style
+  // list stays open to every agent, not just whoever happens to approve it.
   private assertAgentOwnsOrder(
     user: JwtPayload,
     createdById: string | null,
     source: OrderSource,
   ) {
-    if (user.roleName !== ROLE_AGENT || source === 'WEBSITE') return;
+    if (user.roleName !== ROLE_AGENT || WEB_ORDER_LIKE_SOURCES.includes(source))
+      return;
     if (createdById !== user.sub) {
       throw new ForbiddenException('You can only view orders you created');
     }
@@ -1887,16 +1916,21 @@ export class OrdersService {
 
     // advanceAmount is the richer primitive; isPaid (full payment) is just
     // "advance == total" expressed as a boolean, kept for the storefront's
-    // guest checkout which only ever sends `isPaid: false`.
-    const advanceAmount = dto.advanceAmount ?? (dto.isPaid ? total : 0);
-    const paymentStatus =
-      advanceAmount <= 0
+    // guest checkout which only ever sends `isPaid: false`. A Cash Sell
+    // order ignores all of that — it's always collected in full, in cash,
+    // on the spot.
+    const advanceAmount = dto.isCashSell
+      ? total
+      : (dto.advanceAmount ?? (dto.isPaid ? total : 0));
+    const paymentStatus = dto.isCashSell
+      ? 'PAID'
+      : advanceAmount <= 0
         ? 'UNPAID'
         : advanceAmount >= total
           ? 'PAID'
           : 'PARTIAL';
 
-    return runTransaction(
+    const created = await runTransaction(
       this.prisma,
       async (tx) => {
         const customer = await this.customersService.resolveCustomer(
@@ -1919,32 +1953,45 @@ export class OrdersService {
           );
         }
 
-        // Web orders get a temporary WEB- number; the OBM number is assigned
-        // when the order is approved (see approveWebOrder).
-        const orderNumber =
-          dto.source === 'WEBSITE'
+        // Web orders get a temporary WEB- number, Talkfuze orders a
+        // temporary TLK- number; the OBM number is assigned when the order
+        // is approved (see approveWebOrder). A Cash Sell order gets its own
+        // permanent CS-### number instead — it never goes through that
+        // approval step.
+        const orderNumber = dto.isCashSell
+          ? await this.generateCashSellNumber(tx)
+          : dto.source === 'WEBSITE'
             ? await this.generateWebOrderNumber(tx)
-            : await this.generateOrderNumber(tx);
+            : dto.source === 'TALKFUZE'
+              ? await this.generateTalkfuzeOrderNumber(tx)
+              : await this.generateOrderNumber(tx);
 
         const order = await tx.order.create({
           data: {
             orderNumber,
             channelId: dto.channelId ?? null,
             source: dto.source,
+            talkfuzePlatform: dto.source === 'TALKFUZE' ? (dto.talkfuzePlatform ?? null) : null,
+            isCashSell: dto.isCashSell ?? false,
             customerId: customer.id,
-            status: dto.isPreorder ? 'PREORDER' : 'PENDING',
+            status: dto.isCashSell
+              ? 'DELIVERED'
+              : dto.isPreorder
+                ? 'PREORDER'
+                : 'PENDING',
             paymentStatus,
-            shipmentStatus: 'NOT_SHIPPED',
+            shipmentStatus: dto.isCashSell ? 'DELIVERED' : 'NOT_SHIPPED',
             subtotal,
             discount: orderDiscount,
-            // A real storefront checkout's own discount is never "employee"
-            // discount. Everything else — a MANUAL/PHONE/etc. order typed
-            // in directly, or a checkout lead an admin is completing by
-            // hand (same WEBSITE source, but checkoutLeadId marks it as
-            // staff-driven, not a real checkout) — has no storefront
-            // discount behind it, so any discount here is manual.
+            // A real storefront checkout's own discount (or Talkfuze's own,
+            // same idea) is never "employee" discount. Everything else — a
+            // MANUAL/PHONE/etc. order typed in directly, or a checkout lead
+            // an admin is completing by hand (same WEBSITE source, but
+            // checkoutLeadId marks it as staff-driven, not a real checkout)
+            // — has no storefront discount behind it, so any discount here
+            // is manual.
             manualDiscount:
-              dto.source === 'WEBSITE' && !dto.checkoutLeadId
+              WEB_ORDER_LIKE_SOURCES.includes(dto.source) && !dto.checkoutLeadId
                 ? 0
                 : orderDiscount,
             shippingFee,
@@ -2016,13 +2063,16 @@ export class OrdersService {
         // Stock is deliberately untouched here — placing an order doesn't
         // move inventory at all. It's only counted as leaving the warehouse
         // when the order actually ships (see deductOnShip), since that's
-        // when physical stock really changes hands.
+        // when physical stock really changes hands. A Cash Sell order has
+        // already "shipped" the moment it's rung up, so it runs that same
+        // deduction immediately below instead of waiting for a status change
+        // that will never come.
         let payment = null;
         if (advanceAmount > 0) {
           payment = await tx.payment.create({
             data: {
               orderId: order.id,
-              method: dto.paymentMethod ?? 'OTHER',
+              method: dto.isCashSell ? 'CASH' : (dto.paymentMethod ?? 'OTHER'),
               amount: advanceAmount,
               status: paymentStatus === 'PAID' ? 'PAID' : 'PARTIAL',
               transactionId: dto.transactionId,
@@ -2031,12 +2081,24 @@ export class OrdersService {
           });
         }
 
+        if (dto.isCashSell) {
+          await this.deductOnShip(
+            tx,
+            { id: order.id, orderNumber, items: lineItems },
+            actorUserId,
+            {
+              errorPrefix: 'Cannot complete Cash Sell',
+              note: 'Cash Sell',
+            },
+          );
+        }
+
         await tx.orderStatusHistory.create({
           data: {
             orderId: order.id,
             fromStatus: null,
-            toStatus: 'PENDING',
-            note: 'Order created',
+            toStatus: dto.isCashSell ? 'DELIVERED' : 'PENDING',
+            note: dto.isCashSell ? 'Cash Sell order created' : 'Order created',
             changedById: actorUserId,
           },
         });
@@ -2052,6 +2114,18 @@ export class OrdersService {
       },
       { timeout: 15000, maxWait: 5000 },
     );
+
+    if (created.isCashSell) {
+      // Deliberately after the transaction has committed, and never
+      // awaited into a failure — see the method's own comment.
+      await this.postCashSellIncomeToTeamtrack({
+        orderNumber: created.orderNumber,
+        total: created.total,
+        channelSlug: channel?.slug ?? null,
+      });
+    }
+
+    return created;
   }
 
   // Content-only edit — customer/shipping info, line items, discount,
@@ -2972,6 +3046,13 @@ export class OrdersService {
       }[];
     },
     actorUserId?: string,
+    // The RTS caller leaves this at its default so its error text and
+    // StockMovement note read exactly as before; only the Cash Sell caller
+    // passes its own.
+    reason: { errorPrefix: string; note: string } = {
+      errorPrefix: 'Cannot mark Ready to Ship',
+      note: 'Ready to Ship',
+    },
   ) {
     // Fires once an order reaches READY_TO_SHIP — only has to check against
     // and deduct from currentStock itself (no reservedStock bookkeeping).
@@ -2994,7 +3075,7 @@ export class OrdersService {
         `;
         if (rows.length === 0) {
           throw new ConflictException(
-            `Cannot mark Ready to Ship — insufficient stock for ${item.sku} (${item.productName})`,
+            `${reason.errorPrefix} — insufficient stock for ${item.sku} (${item.productName})`,
           );
         }
         continue;
@@ -3008,7 +3089,7 @@ export class OrdersService {
       `;
       if (rows.length === 0) {
         throw new ConflictException(
-          `Cannot mark Ready to Ship — insufficient stock for ${item.sku} (${item.productName})`,
+          `${reason.errorPrefix} — insufficient stock for ${item.sku} (${item.productName})`,
         );
       }
       movements.push({
@@ -3018,7 +3099,7 @@ export class OrdersService {
         balanceAfter: rows[0].currentStock,
         referenceType: 'ORDER',
         referenceId: order.id,
-        note: `Ready to Ship — order ${order.orderNumber}`,
+        note: `${reason.note} — order ${order.orderNumber}`,
         createdById: actorUserId,
       });
     }
@@ -3104,5 +3185,70 @@ export class OrdersService {
       SELECT nextval('web_order_number_seq') as nextval
     `;
     return `WEB-${result[0].nextval.toString()}`;
+  }
+
+  private async generateTalkfuzeOrderNumber(
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    const result = await tx.$queryRaw<{ nextval: bigint }[]>`
+      SELECT nextval('talkfuze_order_number_seq') as nextval
+    `;
+    return `TLK-${result[0].nextval.toString()}`;
+  }
+
+  private async generateCashSellNumber(
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    const result = await tx.$queryRaw<{ nextval: bigint }[]>`
+      SELECT nextval('cash_sell_number_seq') as nextval
+    `;
+    return `CS-${result[0].nextval.toString().padStart(3, '0')}`;
+  }
+
+  // Mirrors a Cash Sell order into Teamtrack's own Finance > Income table —
+  // a completely separate app/database (see ~/teamtrack), reached directly
+  // since there's no API/auth path between the two apps for this. Best
+  // effort: this runs after the order's own transaction has already
+  // committed, and any failure here is only logged, never thrown — a
+  // Teamtrack outage must never fail or roll back the order itself.
+  //
+  // Uses a one-off PrismaClient pointed at Teamtrack's own database (not
+  // this app's PrismaService — a completely different schema/project)
+  // rather than a raw `pg` connection: in this environment, `pg`'s own TCP
+  // connect to Neon unexplainably hangs/times out even for this app's own
+  // database, while Prisma's engine connects to either database instantly.
+  private async postCashSellIncomeToTeamtrack(order: {
+    orderNumber: string;
+    total: Prisma.Decimal;
+    channelSlug: string | null;
+  }) {
+    const url = process.env.TEAMTRACK_DATABASE_URL;
+    if (!url) return;
+
+    const client = new PrismaClient({ datasources: { db: { url } } });
+    try {
+      await client.$executeRaw`
+        INSERT INTO income (date, description, amount, source, invoice_id, note, business_name)
+        VALUES (
+          CURRENT_DATE,
+          ${`Cash sale — Order ${order.orderNumber}`},
+          ${toNumber(order.total)},
+          'Cash Sell',
+          ${order.orderNumber},
+          'OBM Commerce Hub',
+          ${
+            order.channelSlug
+              ? (CASH_SELL_TEAMTRACK_BUSINESS[order.channelSlug] ?? null)
+              : null
+          }
+        )
+      `;
+    } catch (err) {
+      this.logger.error(
+        `Failed to post Cash Sell order ${order.orderNumber} to Teamtrack income: ${err instanceof Error ? err.message : err}`,
+      );
+    } finally {
+      await client.$disconnect().catch(() => undefined);
+    }
   }
 }

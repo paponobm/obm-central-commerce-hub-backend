@@ -19,6 +19,12 @@ export class CreateOrderDto {
   @IsEnum(OrderSource)
   source: OrderSource;
 
+  // Only meaningful when source is TALKFUZE — which platform (FACEBOOK,
+  // INSTAGRAM, OTHER) Talkfuze's own API says the order came in on.
+  @IsOptional()
+  @IsEnum(OrderSource)
+  talkfuzePlatform?: OrderSource;
+
   // "None" per the manual-order spec — a phone/manual order isn't
   // necessarily tied to any storefront.
   @IsOptional()
@@ -119,6 +125,14 @@ export class CreateOrderDto {
   @IsOptional()
   @IsBoolean()
   isPreorder?: boolean;
+
+  // true = an in-person cash sale (New Order's "Cash Sell" toggle) — the
+  // order is created straight into DELIVERED/PAID with a CS-### number,
+  // overriding paymentMethod/isPaid/advanceAmount/isPreorder above. See
+  // Order.isCashSell in schema.prisma.
+  @IsOptional()
+  @IsBoolean()
+  isCashSell?: boolean;
 
   @IsOptional()
   @IsString()
